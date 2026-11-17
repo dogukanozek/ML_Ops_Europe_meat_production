@@ -67,6 +67,8 @@ class ModelTrainer:
         drop_cols: Optional[List[str]] = None,
         # MLflow Tracking Parameters
         experiment_name: str = "Meat_Production_Country_Classification",
+        run_name: str = "xgboost_country_classification",
+        model_name: str = "xgboost_country_model.joblib",
         tracking_uri: Optional[str] = None,
         **extra_model_params: Any,
     ) -> None:
@@ -87,6 +89,8 @@ class ModelTrainer:
             date_col (str): Date column name used for chronological splitting. Defaults to 'date'.
             drop_cols (list of str, optional): Columns to drop from feature matrices. Defaults to ['country_iso2', 'date'].
             experiment_name (str): MLflow experiment name. Defaults to 'Meat_Production_Country_Classification'.
+            run_name (str): Name for the MLflow run. Defaults to 'xgboost_country_classification'.
+            model_name (str): Filename for the saved model artifact. Defaults to 'xgboost_country_model.joblib'.
             tracking_uri (str, optional): MLflow tracking URI. If None, loaded from MLFLOW_TRACKING_URI env variable.
             **extra_model_params: Additional keyword arguments forwarded to xgb.XGBClassifier.
         """
@@ -112,8 +116,10 @@ class ModelTrainer:
         self.date_col = date_col
         self.drop_cols = drop_cols if drop_cols is not None else [self.target_col, self.date_col]
 
-        # MLflow configuration (read from .env if not explicitly provided)
+        # MLflow & Artifact configuration
         self.experiment_name = experiment_name
+        self.run_name = run_name
+        self.model_name = model_name
         self.tracking_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
 
         # Internal state
@@ -250,7 +256,7 @@ class ModelTrainer:
     def save_artifacts(
         self,
         output_dir: Union[str, Path] = "ml/models",
-        model_name: str = "xgboost_country_model.joblib",
+        model_name: Optional[str] = None,
         encoder_name: str = "label_encoder.joblib",
     ) -> Dict[str, Path]:
         """
@@ -258,7 +264,7 @@ class ModelTrainer:
 
         Parameters:
             output_dir (str or Path): Output directory path.
-            model_name (str): Model artifact filename.
+            model_name (str, optional): Model artifact filename (defaults to self.model_name).
             encoder_name (str): Label encoder filename.
 
         Returns:
@@ -270,7 +276,8 @@ class ModelTrainer:
         save_dir = Path(output_dir)
         save_dir.mkdir(parents=True, exist_ok=True)
 
-        model_path = save_dir / model_name
+        target_model_name = model_name or self.model_name
+        model_path = save_dir / target_model_name
         encoder_path = save_dir / encoder_name
 
         joblib.dump(self.model, model_path)
@@ -317,6 +324,8 @@ class ModelTrainer:
         use_mlflow: bool = True,
         save_model: bool = True,
         output_dir: Union[str, Path] = "ml/models",
+        run_name: Optional[str] = None,
+        model_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Runs the full end-to-end training pipeline:
@@ -327,6 +336,8 @@ class ModelTrainer:
             use_mlflow (bool): Whether to log run to MLflow. Defaults to True.
             save_model (bool): Whether to save model artifacts locally. Defaults to True.
             output_dir (str or Path): Local directory to store model artifacts.
+            run_name (str, optional): Name for the MLflow run (defaults to self.run_name).
+            model_name (str, optional): Model artifact filename (defaults to self.model_name).
 
         Returns:
             Dict[str, Any]: Summary results dictionary.
@@ -334,12 +345,15 @@ class ModelTrainer:
         df = self.load_data(data_path)
         X_train, X_test, y_train, y_test = self.split_data(df)
 
+        active_run_name = run_name or self.run_name
+        active_model_name = model_name or self.model_name
+
         if use_mlflow and MLFLOW_AVAILABLE:
             if self.tracking_uri:
                 mlflow.set_tracking_uri(self.tracking_uri)
             mlflow.set_experiment(self.experiment_name)
 
-            with mlflow.start_run(run_name="xgboost_country_classification"):
+            with mlflow.start_run(run_name=active_run_name):
                 # 1. First-class Dataset Tracking via mlflow.data
                 source_str = str(self.current_data_path) if self.current_data_path else "in-memory"
                 try:
@@ -398,7 +412,7 @@ class ModelTrainer:
             results = self.evaluate(X_test, y_test)
 
         if save_model:
-            artifact_paths = self.save_artifacts(output_dir=output_dir)
+            artifact_paths = self.save_artifacts(output_dir=output_dir, model_name=active_model_name)
             results.update(artifact_paths)
 
         return results
@@ -484,7 +498,14 @@ def parse_args() -> argparse.Namespace:
         help="Number of parallel threads to run XGBoost (default: -1).",
     )
 
-    # Dataset & Storage Paths
+    # Model & Storage Paths
+    parser.add_argument(
+        "--model-name",
+        "--model_name",
+        type=str,
+        default="xgboost_country_model.joblib",
+        help="Filename for the saved model artifact (default: xgboost_country_model.joblib).",
+    )
     parser.add_argument(
         "--data-path",
         "--data_path",
@@ -507,6 +528,13 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default="Meat_Production_Country_Classification",
         help="MLflow experiment name (default: Meat_Production_Country_Classification).",
+    )
+    parser.add_argument(
+        "--run-name",
+        "--run_name",
+        type=str,
+        default="xgboost_country_classification",
+        help="MLflow run name (default: xgboost_country_classification).",
     )
     parser.add_argument(
         "--tracking-uri",
@@ -548,6 +576,8 @@ if __name__ == "__main__":
         n_jobs=args.n_jobs,
         split_year=args.split_year,
         experiment_name=args.experiment_name,
+        run_name=args.run_name,
+        model_name=args.model_name,
         tracking_uri=args.tracking_uri,
     )
 
@@ -556,4 +586,6 @@ if __name__ == "__main__":
         use_mlflow=args.use_mlflow,
         save_model=args.save_model,
         output_dir=args.output_dir,
+        run_name=args.run_name,
+        model_name=args.model_name,
     )
