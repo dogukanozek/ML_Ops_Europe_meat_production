@@ -27,6 +27,7 @@ os.environ["MLFLOW_DISABLE_AGENT_HINT"] = "1"
 
 try:
     import mlflow
+    import mlflow.data
     import mlflow.xgboost
     MLFLOW_AVAILABLE = True
 except ImportError:
@@ -119,6 +120,7 @@ class ModelTrainer:
         self.model: Optional[xgb.XGBClassifier] = None
         self.label_encoder: LabelEncoder = LabelEncoder()
         self.evaluation_results: Dict[str, Any] = {}
+        self.current_data_path: Optional[Path] = None
 
     def load_data(self, data_path: Optional[Union[str, Path]] = None) -> pd.DataFrame:
         """
@@ -136,8 +138,9 @@ class ModelTrainer:
         if not file_path:
             raise ValueError("Processed data path was not provided and PROCESSED_DATA_PATH not found in environment.")
 
-        print(f"[INFO] Loading preprocessed dataset from: {file_path}")
-        df = pd.read_csv(file_path, parse_dates=[self.date_col])
+        self.current_data_path = Path(file_path).resolve()
+        print(f"[INFO] Loading preprocessed dataset from: {self.current_data_path}")
+        df = pd.read_csv(self.current_data_path, parse_dates=[self.date_col])
         return df
 
     def split_data(
@@ -278,6 +281,36 @@ class ModelTrainer:
 
         return {"model_path": model_path, "encoder_path": encoder_path}
 
+    @staticmethod
+    def _get_dataset_version(file_path: Union[str, Path]) -> Optional[str]:
+        """
+        Retrieves the DVC MD5 hash or file MD5 hash for dataset versioning.
+        """
+        p = Path(file_path)
+        dvc_file = p.with_name(p.name + ".dvc")
+        if dvc_file.exists():
+            try:
+                import yaml
+                with open(dvc_file, "r") as f:
+                    dvc_meta = yaml.safe_load(f)
+                    outs = dvc_meta.get("outs", [])
+                    if outs and "md5" in outs[0]:
+                        return f"dvc:{outs[0]['md5']}"
+            except Exception:
+                pass
+
+        if p.exists():
+            try:
+                import hashlib
+                hasher = hashlib.md5()
+                with open(p, "rb") as f:
+                    for chunk in iter(lambda: f.read(65536), b""):
+                        hasher.update(chunk)
+                return f"md5:{hasher.hexdigest()}"
+            except Exception:
+                pass
+        return None
+
     def run_pipeline(
         self,
         data_path: Optional[Union[str, Path]] = None,
@@ -307,6 +340,41 @@ class ModelTrainer:
             mlflow.set_experiment(self.experiment_name)
 
             with mlflow.start_run(run_name="xgboost_country_classification"):
+                # 1. First-class Dataset Tracking via mlflow.data
+                source_str = str(self.current_data_path) if self.current_data_path else "in-memory"
+                try:
+                    train_dataset = mlflow.data.from_pandas(
+                        df=X_train.assign(**{self.target_col: y_train}),
+                        source=source_str,
+                        name="meat_production_train",
+                        targets=self.target_col,
+                    )
+                    test_dataset = mlflow.data.from_pandas(
+                        df=X_test.assign(**{self.target_col: y_test}),
+                        source=source_str,
+                        name="meat_production_test",
+                        targets=self.target_col,
+                    )
+                    mlflow.log_input(train_dataset, context="training")
+                    mlflow.log_input(test_dataset, context="testing")
+                    print(f"[INFO] Logged dataset tracking to MLflow: {source_str}")
+                except Exception as exc:
+                    print(f"[WARNING] MLflow dataset tracking skipped: {exc}")
+
+                # 2. Log Dataset metadata as params & tags for easy filtering in runs table
+                if self.current_data_path:
+                    data_version = self._get_dataset_version(self.current_data_path)
+                    mlflow.set_tag("dataset_name", self.current_data_path.name)
+                    mlflow.set_tag("dataset_path", str(self.current_data_path))
+                    mlflow.log_param("dataset_name", self.current_data_path.name)
+                    mlflow.log_param("dataset_path", str(self.current_data_path))
+                    if data_version:
+                        mlflow.set_tag("dataset_version", data_version)
+                        mlflow.log_param("dataset_version", data_version)
+
+                mlflow.log_param("n_train_samples", len(X_train))
+                mlflow.log_param("n_test_samples", len(X_test))
+
                 # Log parameters to MLflow
                 mlflow.log_params(self.model_params)
                 mlflow.log_param("split_year", self.split_year)
