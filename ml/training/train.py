@@ -3,10 +3,14 @@ train.py
 --------
 Module containing the model training and evaluation class for the European Meat Production project.
 
-Trains an XGBoost multiclass classifier to predict `country_iso2` based on meat production features,
-using chronological train/test splitting and optional MLflow experiment tracking.
+Trains an XGBoost multiclass classifier to predict `country_iso2` based on preprocessed meat production features.
+This module strictly handles model training, evaluation, artifact saving, and MLflow experiment tracking;
+all preprocessing and feature engineering steps are handled separately in `preprocessing.py`.
+
+Supports command-line arguments (CLI) for configuring all training and split parameters.
 """
 
+import argparse
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -31,52 +35,87 @@ except ImportError:
 
 class ModelTrainer:
     """
-    Class responsible for data splitting, target encoding, training an XGBoost classifier,
-    evaluating performance on test data, and logging runs to MLflow.
-    """
+    Model training and evaluation class for the European Meat Production project.
 
-    DEFAULT_DROP_COLS = ["country_iso2", "date"]
-    DEFAULT_MODEL_PARAMS = {
-        "n_estimators": 300,
-        "learning_rate": 0.05,
-        "max_depth": 6,
-        "subsample": 0.8,
-        "colsample_bytree": 0.8,
-        "objective": "multi:softprob",
-        "eval_metric": "mlogloss",
-        "random_state": 42,
-        "n_jobs": -1,
-    }
+    Assumes input data is already preprocessed by `preprocessing.py`.
+    Responsibilities:
+        - Chronological Train / Test splitting based on cutoff year.
+        - Target variable encoding via LabelEncoder.
+        - Model initialization and training using configurable XGBoost hyperparameters.
+        - Evaluation on test set (Accuracy, Classification Report).
+        - Experiment tracking with MLflow (reads tracking_uri from environment).
+        - Model and encoder artifact persistence.
+    """
 
     def __init__(
         self,
+        # Configurable XGBoost Hyperparameters
+        n_estimators: int = 300,
+        learning_rate: float = 0.05,
+        max_depth: int = 6,
+        subsample: float = 0.8,
+        colsample_bytree: float = 0.8,
+        objective: str = "multi:softprob",
+        eval_metric: str = "mlogloss",
+        random_state: int = 42,
+        n_jobs: int = -1,
+        # Chronological Split and Column Parameters
         split_year: int = 2023,
-        drop_cols: Optional[List[str]] = None,
         target_col: str = "country_iso2",
         date_col: str = "date",
-        model_params: Optional[Dict[str, Any]] = None,
+        drop_cols: Optional[List[str]] = None,
+        # MLflow Tracking Parameters
         experiment_name: str = "Meat_Production_Country_Classification",
-        tracking_uri: Optional[str] = "sqlite:///mlflow.db",
+        tracking_uri: Optional[str] = None,
+        **extra_model_params: Any,
     ) -> None:
         """
         Parameters:
+            n_estimators (int): Number of gradient boosted trees. Defaults to 300.
+            learning_rate (float): Step size shrinkage used in update to prevent overfitting. Defaults to 0.05.
+            max_depth (int): Maximum tree depth for base learners. Defaults to 6.
+            subsample (float): Subsample ratio of the training instances. Defaults to 0.8.
+            colsample_bytree (float): Subsample ratio of columns when constructing each tree. Defaults to 0.8.
+            objective (str): Multiclass classification objective function. Defaults to 'multi:softprob'.
+            eval_metric (str): Evaluation metric for validation data. Defaults to 'mlogloss'.
+            random_state (int): Random number seed for reproducibility. Defaults to 42.
+            n_jobs (int): Number of parallel threads used to run XGBoost. Defaults to -1.
             split_year (int): Cutoff year for chronological train/test split. Defaults to 2023.
                               (Data with year < split_year is Train, >= split_year is Test).
-            drop_cols (list of str, optional): Columns to drop from feature matrix.
             target_col (str): Target column name to predict. Defaults to 'country_iso2'.
-            date_col (str): Date column name. Defaults to 'date'.
-            model_params (dict, optional): Custom hyperparameters for XGBClassifier.
+            date_col (str): Date column name used for chronological splitting. Defaults to 'date'.
+            drop_cols (list of str, optional): Columns to drop from feature matrices. Defaults to ['country_iso2', 'date'].
             experiment_name (str): MLflow experiment name. Defaults to 'Meat_Production_Country_Classification'.
-            tracking_uri (str, optional): MLflow tracking URI. Defaults to 'sqlite:///mlflow.db'.
+            tracking_uri (str, optional): MLflow tracking URI. If None, loaded from MLFLOW_TRACKING_URI env variable.
+            **extra_model_params: Additional keyword arguments forwarded to xgb.XGBClassifier.
         """
+        load_dotenv(find_dotenv(), override=True)
+
+        # Store model hyperparameters
+        self.model_params: Dict[str, Any] = {
+            "n_estimators": n_estimators,
+            "learning_rate": learning_rate,
+            "max_depth": max_depth,
+            "subsample": subsample,
+            "colsample_bytree": colsample_bytree,
+            "objective": objective,
+            "eval_metric": eval_metric,
+            "random_state": random_state,
+            "n_jobs": n_jobs,
+            **extra_model_params,
+        }
+
+        # Data split and target configuration
         self.split_year = split_year
-        self.drop_cols = drop_cols if drop_cols is not None else self.DEFAULT_DROP_COLS.copy()
         self.target_col = target_col
         self.date_col = date_col
-        self.model_params = {**self.DEFAULT_MODEL_PARAMS, **(model_params or {})}
-        self.experiment_name = experiment_name
-        self.tracking_uri = tracking_uri
+        self.drop_cols = drop_cols if drop_cols is not None else [self.target_col, self.date_col]
 
+        # MLflow configuration (read from .env if not explicitly provided)
+        self.experiment_name = experiment_name
+        self.tracking_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
+
+        # Internal state
         self.model: Optional[xgb.XGBClassifier] = None
         self.label_encoder: LabelEncoder = LabelEncoder()
         self.evaluation_results: Dict[str, Any] = {}
@@ -90,32 +129,26 @@ class ModelTrainer:
             data_path (str or Path, optional): Path to the processed CSV file.
 
         Returns:
-            pd.DataFrame: Loaded dataset with parsed dates.
+            pd.DataFrame: Preprocessed dataset.
         """
-        load_dotenv(find_dotenv(), override=True)
         file_path = data_path or os.getenv("PROCESSED_DATA_PATH")
 
         if not file_path:
-            raise ValueError("Data path was not provided and PROCESSED_DATA_PATH not found in environment.")
+            raise ValueError("Processed data path was not provided and PROCESSED_DATA_PATH not found in environment.")
 
-        print(f"[INFO] Loading processed dataset from: {file_path}")
-        df = pd.read_csv(file_path)
-
-        # Ensure date column is datetime
-        if self.date_col in df.columns:
-            df[self.date_col] = pd.to_datetime(df[self.date_col])
-
+        print(f"[INFO] Loading preprocessed dataset from: {file_path}")
+        df = pd.read_csv(file_path, parse_dates=[self.date_col])
         return df
 
     def split_data(
         self, df: pd.DataFrame
     ) -> Tuple[pd.DataFrame, pd.DataFrame, np.ndarray, np.ndarray]:
         """
-        Performs chronological train/test splitting based on the cutoff year,
-        encodes the target variable, and removes redundant columns.
+        Performs chronological train/test splitting based on the cutoff year
+        and encodes target country labels using LabelEncoder.
 
         Parameters:
-            df (pd.DataFrame): Input dataframe containing features, target, and date column.
+            df (pd.DataFrame): Preprocessed dataframe containing features, target, and date column.
 
         Returns:
             Tuple[pd.DataFrame, pd.DataFrame, np.ndarray, np.ndarray]:
@@ -125,60 +158,60 @@ class ModelTrainer:
         train_df = df[df[self.date_col].dt.year < self.split_year].copy()
         test_df = df[df[self.date_col].dt.year >= self.split_year].copy()
 
-        # Handle unseen country labels in test set that do not exist in train set
+        # Keep only test classes that were present during training
         unseen_classes = set(test_df[self.target_col]) - set(train_df[self.target_col])
         if unseen_classes:
             dropped_rows = len(test_df[test_df[self.target_col].isin(unseen_classes)])
             print(
                 f"[WARNING] Unseen classes in test set not present in train set: {unseen_classes}. "
-                f"Dropping {dropped_rows} test sample(s) to avoid unhandled target labels."
+                f"Excluding {dropped_rows} test row(s) to avoid unhandled target classes."
             )
             test_df = test_df[~test_df[self.target_col].isin(unseen_classes)].copy()
 
-        # Target variable encoding (required for XGBoost classification)
-        y_train = self.label_encoder.fit_transform(train_df[self.target_col])
-        y_test = self.label_encoder.transform(test_df[self.target_col])
-
-        # Prepare feature matrices
+        # Separate feature matrices and drop non-feature columns
         cols_to_drop = [c for c in self.drop_cols if c in train_df.columns]
         X_train = train_df.drop(columns=cols_to_drop)
         X_test = test_df.drop(columns=cols_to_drop)
 
+        # Target encoding (required for XGBoost classification)
+        y_train = self.label_encoder.fit_transform(train_df[self.target_col])
+        y_test = self.label_encoder.transform(test_df[self.target_col])
+
         print(
-            f"[INFO] Train shape: X={X_train.shape}, y={y_train.shape} | "
-            f"Test shape: X={X_test.shape}, y={y_test.shape} | "
-            f"Number of classes: {len(self.label_encoder.classes_)}"
+            f"[INFO] Train set: X={X_train.shape}, y={y_train.shape} | "
+            f"Test set: X={X_test.shape}, y={y_test.shape} | "
+            f"Classes: {len(self.label_encoder.classes_)}"
         )
         return X_train, X_test, y_train, y_test
 
     def train(self, X_train: pd.DataFrame, y_train: np.ndarray) -> xgb.XGBClassifier:
         """
-        Instantiates and trains the XGBoost Classifier on training data.
+        Initializes and trains the XGBoost Classifier on training data.
 
         Parameters:
             X_train (pd.DataFrame): Training features.
-            y_train (np.ndarray): Encoded training targets.
+            y_train (np.ndarray): Encoded training target labels.
 
         Returns:
-            xgb.XGBClassifier: Fitted model instance.
+            xgb.XGBClassifier: Trained model instance.
         """
-        print("[INFO] Initializing and training XGBoost Classifier...")
+        print("[INFO] Initializing and training XGBoost Classifier with configured hyperparameters...")
         self.model = xgb.XGBClassifier(**self.model_params)
         self.model.fit(X_train, y_train)
-        print("[INFO] Model training completed successfully.")
+        print("[INFO] Model training finished.")
         return self.model
 
     def evaluate(self, X_test: pd.DataFrame, y_test: np.ndarray) -> Dict[str, Any]:
         """
-        Evaluates the model on test data, calculates accuracy, and generates
-        a classification report with original country labels.
+        Evaluates the trained model on test data, calculates accuracy,
+        and generates a detailed classification report with original country labels.
 
         Parameters:
             X_test (pd.DataFrame): Test features.
-            y_test (np.ndarray): Encoded test targets.
+            y_test (np.ndarray): Encoded test target labels.
 
         Returns:
-            Dict[str, Any]: Dictionary containing accuracy, report dict, and string report.
+            Dict[str, Any]: Evaluation metrics and classification report.
         """
         if self.model is None:
             raise ValueError("Model has not been trained yet. Call train() first.")
@@ -186,11 +219,12 @@ class ModelTrainer:
         print("[INFO] Evaluating model on test set...")
         preds = self.model.predict(X_test)
         accuracy = float(accuracy_score(y_test, preds))
+
         print(f"\n==========================================")
         print(f"Test Accuracy: {accuracy:.4f}")
         print(f"==========================================\n")
 
-        # Convert numeric predictions back to original country labels
+        # Invert encoded numeric predictions back to original country codes (AL, DE, FR...)
         y_test_labels = self.label_encoder.inverse_transform(y_test)
         preds_labels = self.label_encoder.inverse_transform(preds)
 
@@ -217,18 +251,18 @@ class ModelTrainer:
         encoder_name: str = "label_encoder.joblib",
     ) -> Dict[str, Path]:
         """
-        Saves the trained model and label encoder to disk.
+        Saves the trained model and label encoder to disk for inference.
 
         Parameters:
-            output_dir (str or Path): Destination directory.
-            model_name (str): Filename for the model.
-            encoder_name (str): Filename for the label encoder.
+            output_dir (str or Path): Output directory path.
+            model_name (str): Model artifact filename.
+            encoder_name (str): Label encoder filename.
 
         Returns:
-            Dict[str, Path]: Paths of saved artifacts.
+            Dict[str, Path]: Paths to saved artifacts.
         """
         if self.model is None:
-            raise ValueError("No model to save. Please train the model first.")
+            raise ValueError("No trained model to save.")
 
         save_dir = Path(output_dir)
         save_dir.mkdir(parents=True, exist_ok=True)
@@ -252,46 +286,46 @@ class ModelTrainer:
         output_dir: Union[str, Path] = "ml/models",
     ) -> Dict[str, Any]:
         """
-        Executes the entire end-to-end training and evaluation pipeline,
-        optionally logging parameters, metrics, and models to MLflow.
+        Runs the full end-to-end training pipeline:
+        Loads preprocessed data -> Splits chronologically -> Trains -> Evaluates -> Logs to MLflow -> Saves artifacts.
 
         Parameters:
-            data_path (str or Path, optional): Path to the processed dataset.
-            use_mlflow (bool): Whether to log the run to MLflow. Defaults to True.
+            data_path (str or Path, optional): Path to preprocessed data CSV.
+            use_mlflow (bool): Whether to log run to MLflow. Defaults to True.
             save_model (bool): Whether to save model artifacts locally. Defaults to True.
-            output_dir (str or Path): Local directory to save model artifacts.
+            output_dir (str or Path): Local directory to store model artifacts.
 
         Returns:
-            Dict[str, Any]: Evaluation metrics and artifact information.
+            Dict[str, Any]: Summary results dictionary.
         """
         df = self.load_data(data_path)
         X_train, X_test, y_train, y_test = self.split_data(df)
 
-        # MLflow Tracking block
         if use_mlflow and MLFLOW_AVAILABLE:
             if self.tracking_uri:
                 mlflow.set_tracking_uri(self.tracking_uri)
             mlflow.set_experiment(self.experiment_name)
 
             with mlflow.start_run(run_name="xgboost_country_classification"):
-                # Log parameters
+                # Log parameters to MLflow
                 mlflow.log_params(self.model_params)
                 mlflow.log_param("split_year", self.split_year)
                 mlflow.log_param("n_features", X_train.shape[1])
                 mlflow.log_param("n_classes", len(self.label_encoder.classes_))
+                mlflow.log_param("tracking_uri", self.tracking_uri)
 
                 # Train and evaluate
                 self.train(X_train, y_train)
                 results = self.evaluate(X_test, y_test)
 
-                # Log metrics
+                # Log performance metrics
                 mlflow.log_metric("accuracy", results["accuracy"])
                 mlflow.log_metric("macro_f1", results["macro_f1"])
                 mlflow.log_metric("weighted_f1", results["weighted_f1"])
 
                 # Log model artifact to MLflow
                 mlflow.xgboost.log_model(self.model, name="model")
-                print("[INFO] Run logged to MLflow successfully.")
+                print(f"[INFO] Successfully logged to MLflow (URI: {self.tracking_uri}).")
         else:
             self.train(X_train, y_train)
             results = self.evaluate(X_test, y_test)
@@ -303,6 +337,156 @@ class ModelTrainer:
         return results
 
 
+def parse_args() -> argparse.Namespace:
+    """
+    Parses command-line arguments for training parameters and MLflow configuration.
+    """
+    parser = argparse.ArgumentParser(
+        description="Train XGBoost multiclass model on European Meat Production data with MLflow tracking."
+    )
+
+    # Chronological Split
+    parser.add_argument(
+        "--split-year",
+        "--split_year",
+        type=int,
+        default=2023,
+        help="Cutoff year for chronological train/test split. Year < split_year is Train, >= split_year is Test. (default: 2023)",
+    )
+
+    # XGBoost Hyperparameters
+    parser.add_argument(
+        "--n-estimators",
+        "--n_estimators",
+        type=int,
+        default=300,
+        help="Number of gradient boosted trees (default: 300).",
+    )
+    parser.add_argument(
+        "--learning-rate",
+        "--learning_rate",
+        type=float,
+        default=0.05,
+        help="Boosting learning rate (default: 0.05).",
+    )
+    parser.add_argument(
+        "--max-depth",
+        "--max_depth",
+        type=int,
+        default=6,
+        help="Maximum tree depth for base learners (default: 6).",
+    )
+    parser.add_argument(
+        "--subsample",
+        type=float,
+        default=0.8,
+        help="Subsample ratio of the training instances (default: 0.8).",
+    )
+    parser.add_argument(
+        "--colsample-bytree",
+        "--colsample_bytree",
+        type=float,
+        default=0.8,
+        help="Subsample ratio of columns when constructing each tree (default: 0.8).",
+    )
+    parser.add_argument(
+        "--objective",
+        type=str,
+        default="multi:softprob",
+        help="Objective function for multiclass classification (default: multi:softprob).",
+    )
+    parser.add_argument(
+        "--eval-metric",
+        "--eval_metric",
+        type=str,
+        default="mlogloss",
+        help="Evaluation metric for validation data (default: mlogloss).",
+    )
+    parser.add_argument(
+        "--random-state",
+        "--random_state",
+        type=int,
+        default=42,
+        help="Random seed for reproducibility (default: 42).",
+    )
+    parser.add_argument(
+        "--n-jobs",
+        "--n_jobs",
+        type=int,
+        default=-1,
+        help="Number of parallel threads to run XGBoost (default: -1).",
+    )
+
+    # Dataset & Storage Paths
+    parser.add_argument(
+        "--data-path",
+        "--data_path",
+        type=str,
+        default=None,
+        help="Path to preprocessed CSV file (defaults to PROCESSED_DATA_PATH from .env).",
+    )
+    parser.add_argument(
+        "--output-dir",
+        "--output_dir",
+        type=str,
+        default="ml/models",
+        help="Directory to save model artifacts (default: ml/models).",
+    )
+
+    # MLflow Tracking
+    parser.add_argument(
+        "--experiment-name",
+        "--experiment_name",
+        type=str,
+        default="Meat_Production_Country_Classification",
+        help="MLflow experiment name (default: Meat_Production_Country_Classification).",
+    )
+    parser.add_argument(
+        "--tracking-uri",
+        "--tracking_uri",
+        type=str,
+        default=None,
+        help="MLflow tracking URI (defaults to MLFLOW_TRACKING_URI from .env).",
+    )
+    parser.add_argument(
+        "--no-mlflow",
+        action="store_false",
+        dest="use_mlflow",
+        default=True,
+        help="Disable logging metrics and model to MLflow.",
+    )
+    parser.add_argument(
+        "--no-save",
+        action="store_false",
+        dest="save_model",
+        default=True,
+        help="Disable saving model artifacts to disk.",
+    )
+
+    return parser.parse_args()
+
+
 if __name__ == "__main__":
-    trainer = ModelTrainer()
-    trainer.run_pipeline()
+    args = parse_args()
+
+    trainer = ModelTrainer(
+        n_estimators=args.n_estimators,
+        learning_rate=args.learning_rate,
+        max_depth=args.max_depth,
+        subsample=args.subsample,
+        colsample_bytree=args.colsample_bytree,
+        objective=args.objective,
+        eval_metric=args.eval_metric,
+        random_state=args.random_state,
+        n_jobs=args.n_jobs,
+        split_year=args.split_year,
+        experiment_name=args.experiment_name,
+        tracking_uri=args.tracking_uri,
+    )
+
+    trainer.run_pipeline(
+        data_path=args.data_path,
+        use_mlflow=args.use_mlflow,
+        save_model=args.save_model,
+        output_dir=args.output_dir,
+    )
