@@ -5,3 +5,8 @@ __pycache__/
 *.tmp
 *.pyc
 .env
+
+# MLflow
+mlruns/
+mlflow.db
+*.db
