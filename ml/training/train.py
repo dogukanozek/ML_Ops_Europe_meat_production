@@ -380,7 +380,6 @@ class ModelTrainer:
                 mlflow.log_param("split_year", self.split_year)
                 mlflow.log_param("n_features", X_train.shape[1])
                 mlflow.log_param("n_classes", len(self.label_encoder.classes_))
-                mlflow.log_param("tracking_uri", self.tracking_uri)
 
                 # Train and evaluate
                 self.train(X_train, y_train)
