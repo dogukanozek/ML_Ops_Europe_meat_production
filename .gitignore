@@ -14,6 +14,9 @@ mlflow.db
 # Model Artifacts
 ml/models/
 *.joblib
+ml/pipelines/ml/models/grid_search_summary.csv
+ml/pipelines/ml/models/best_trial_info.json
+
 
 todolist
-ml/pipelines/ml/models/grid_search_summary.csv
+
