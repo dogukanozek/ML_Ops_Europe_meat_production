@@ -120,7 +120,12 @@ class ModelTrainer:
         self.experiment_name = experiment_name
         self.run_name = run_name
         self.model_name = model_name
-        self.tracking_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
+        raw_tracking_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
+        if raw_tracking_uri.startswith("sqlite:///") and not raw_tracking_uri.startswith("sqlite:////"):
+            rel_db_path = raw_tracking_uri[len("sqlite:///"):]
+            self.tracking_uri = f"sqlite:///{PROJECT_ROOT / rel_db_path}"
+        else:
+            self.tracking_uri = raw_tracking_uri
 
         # Internal state
         self.model: Optional[xgb.XGBClassifier] = None
@@ -326,6 +331,7 @@ class ModelTrainer:
         output_dir: Union[str, Path] = "ml/models",
         run_name: Optional[str] = None,
         model_name: Optional[str] = None,
+        nested: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
         Runs the full end-to-end training pipeline:
@@ -338,6 +344,7 @@ class ModelTrainer:
             output_dir (str or Path): Local directory to store model artifacts.
             run_name (str, optional): Name for the MLflow run (defaults to self.run_name).
             model_name (str, optional): Model artifact filename (defaults to self.model_name).
+            nested (bool, optional): Whether to create a nested run. If None, auto-detected from active runs.
 
         Returns:
             Dict[str, Any]: Summary results dictionary.
@@ -353,7 +360,10 @@ class ModelTrainer:
                 mlflow.set_tracking_uri(self.tracking_uri)
             mlflow.set_experiment(self.experiment_name)
 
-            with mlflow.start_run(run_name=active_run_name):
+            # Auto-detect whether to start as a nested run if a parent run is already active
+            is_nested = (mlflow.active_run() is not None) if nested is None else nested
+
+            with mlflow.start_run(run_name=active_run_name, nested=is_nested):
                 # 1. First-class Dataset Tracking via mlflow.data
                 source_str = str(self.current_data_path) if self.current_data_path else "in-memory"
                 try:
