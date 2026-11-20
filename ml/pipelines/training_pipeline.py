@@ -9,6 +9,7 @@ tracks each trial as a nested run under a parent experiment in MLflow, and ident
 
 import argparse
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import sys
@@ -130,6 +131,10 @@ class TrainingPipeline:
         best_score = -1.0
         best_trainer: Optional[ModelTrainer] = None
         best_params: Dict[str, Any] = {}
+        best_trial_number: Optional[int] = None
+        best_trial_run_name: Optional[str] = None
+        best_trial_run_id: Optional[str] = None
+        best_trial_metrics: Dict[str, Any] = {}
         self.trials_summary.clear()
 
         # Context manager for MLflow parent run
@@ -145,6 +150,7 @@ class TrainingPipeline:
         else:
             parent_run = None
 
+        best_model_paths: Dict[str, Path] = {}
         try:
             for idx, params in enumerate(param_combinations, start=1):
                 params_str = "_".join(f"{k}{v}" for k, v in params.items() if k in ["n_estimators", "max_depth", "learning_rate"])
@@ -173,12 +179,14 @@ class TrainingPipeline:
                 accuracy = trial_results.get("accuracy", 0.0)
                 macro_f1 = trial_results.get("macro_f1", 0.0)
                 weighted_f1 = trial_results.get("weighted_f1", 0.0)
+                run_id = trial_results.get("run_id", "")
 
                 print(f"    Result -> {self.scoring_metric}: {score:.4f} (Accuracy: {accuracy:.4f}, Weighted-F1: {weighted_f1:.4f})")
 
                 trial_record = {
                     "trial": idx,
                     "run_name": trial_run_name,
+                    "run_id": run_id,
                     "accuracy": accuracy,
                     "macro_f1": macro_f1,
                     "weighted_f1": weighted_f1,
@@ -192,42 +200,91 @@ class TrainingPipeline:
                     best_score = score
                     best_params = params.copy()
                     best_trainer = trainer
+                    best_trial_number = idx
+                    best_trial_run_name = trial_run_name
+                    best_trial_run_id = run_id
+                    best_trial_metrics = {
+                        "accuracy": accuracy,
+                        "macro_f1": macro_f1,
+                        "weighted_f1": weighted_f1,
+                        self.scoring_metric: score,
+                    }
                     print(f"    [NEW BEST] Trial {idx} achieved new best {self.scoring_metric}: {best_score:.4f}!")
 
-            # Log summary and best metrics to MLflow parent run
+            # 1. Save the best model artifact to disk
+            if self.save_best_model and best_trainer is not None:
+                best_model_paths = best_trainer.save_artifacts(
+                    output_dir=self.output_dir,
+                    model_name="best_xgboost_country_model.joblib",
+                    encoder_name="label_encoder.joblib",
+                )
+                print(f"[INFO] Best model successfully saved to: {best_model_paths.get('model_path')}")
+
+            # 2. Save best trial summary JSON file to disk
+            best_trial_info = {
+                "trial_number": best_trial_number,
+                "run_name": best_trial_run_name,
+                "run_id": best_trial_run_id,
+                "scoring_metric": self.scoring_metric,
+                "best_score": best_score,
+                "metrics": best_trial_metrics,
+                "best_params": best_params,
+                "split_year": self.split_year,
+                "saved_artifacts": {k: str(v) for k, v in best_model_paths.items()},
+                "total_trials": total_trials,
+                "timestamp": datetime.now().isoformat(),
+            }
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            best_trial_json_path = self.output_dir / "best_trial_info.json"
+            with open(best_trial_json_path, "w", encoding="utf-8") as f:
+                json.dump(best_trial_info, f, indent=4)
+            print(f"[INFO] Best trial information saved to: {best_trial_json_path}")
+
+            # 3. Tag the winning child run in MLflow so it stands out in the UI
+            if MLFLOW_AVAILABLE and best_trial_run_id:
+                try:
+                    client = mlflow.tracking.MlflowClient()
+                    client.set_tag(best_trial_run_id, "is_best_trial", "true")
+                    client.set_tag(best_trial_run_id, "selection_reason", f"Best {self.scoring_metric}: {best_score:.4f}")
+                    print(f"[INFO] Tagged winning trial ({best_trial_run_name}) as 'is_best_trial=true' in MLflow.")
+                except Exception as exc:
+                    print(f"[WARNING] Could not tag winning trial in MLflow: {exc}")
+
+            # 4. Log summary and best metrics/artifacts to MLflow parent run
             if MLFLOW_AVAILABLE and parent_run is not None:
                 mlflow.log_metric(f"best_{self.scoring_metric}", best_score)
-                mlflow.log_params({f"best_{k}": v for k, v in best_params.items()})
+                for metric_k, metric_v in best_trial_metrics.items():
+                    mlflow.log_metric(f"best_{metric_k}", metric_v)
 
-                # Log summary table as CSV artifact
+                mlflow.log_params({f"best_{k}": v for k, v in best_params.items()})
+                if best_trial_number is not None:
+                    mlflow.log_param("best_trial_number", best_trial_number)
+                if best_trial_run_name:
+                    mlflow.log_param("best_trial_run_name", best_trial_run_name)
+                    mlflow.set_tag("best_trial_run_name", best_trial_run_name)
+                if best_trial_run_id:
+                    mlflow.log_param("best_trial_run_id", best_trial_run_id)
+                    mlflow.set_tag("best_trial_run_id", best_trial_run_id)
+
+                # Log summary table CSV and best_trial_info.json as artifacts
                 summary_df = pd.DataFrame(self.trials_summary)
                 summary_csv_path = self.output_dir / "grid_search_summary.csv"
-                self.output_dir.mkdir(parents=True, exist_ok=True)
                 summary_df.to_csv(summary_csv_path, index=False)
                 mlflow.log_artifact(str(summary_csv_path))
-                print(f"[INFO] Logged grid search summary table to MLflow.")
+                mlflow.log_artifact(str(best_trial_json_path))
+
+                # Log best model artifact files directly into parent run
+                for art_path in best_model_paths.values():
+                    if Path(art_path).exists():
+                        mlflow.log_artifact(str(art_path))
+
+                print(f"[INFO] Logged best trial artifacts and summary to MLflow parent run.")
+
+            self.best_trial = best_trial_info
 
         finally:
             if MLFLOW_AVAILABLE and parent_run is not None:
                 mlflow.end_run()
-
-        # Save the best model artifact to disk
-        best_model_paths: Dict[str, Path] = {}
-        if self.save_best_model and best_trainer is not None:
-            best_model_paths = best_trainer.save_artifacts(
-                output_dir=self.output_dir,
-                model_name="best_xgboost_country_model.joblib",
-                encoder_name="label_encoder.joblib",
-            )
-            print(f"[INFO] Best model successfully saved to: {best_model_paths.get('model_path')}")
-
-        self.best_trial = {
-            "best_score": best_score,
-            "scoring_metric": self.scoring_metric,
-            "best_params": best_params,
-            "best_model_paths": best_model_paths,
-            "total_trials": total_trials,
-        }
 
         # Print Final Comparison Table
         print(f"\n{'='*70}")
@@ -238,13 +295,21 @@ class TrainingPipeline:
 
         print(f"\n{'='*70}")
         print(f"BEST CONFIGURATION:")
+        print(f"  Trial: #{best_trial_number} ({best_trial_run_name})")
+        print(f"  Run ID: {best_trial_run_id}")
         print(f"  {self.scoring_metric.upper()}: {best_score:.4f}")
+        for m_k, m_v in best_trial_metrics.items():
+            if m_k != self.scoring_metric:
+                print(f"  {m_k.upper()}: {m_v:.4f}")
         print(f"  Best Parameters: {best_params}")
         if best_model_paths:
             print(f"  Saved Model: {best_model_paths.get('model_path')}")
+            print(f"  Saved Encoder: {best_model_paths.get('encoder_path')}")
+        print(f"  Saved Info: {self.output_dir / 'best_trial_info.json'}")
         print(f"{'='*70}\n")
 
         return self.best_trial
+
 
 
 def parse_args() -> argparse.Namespace:

@@ -363,7 +363,7 @@ class ModelTrainer:
             # Auto-detect whether to start as a nested run if a parent run is already active
             is_nested = (mlflow.active_run() is not None) if nested is None else nested
 
-            with mlflow.start_run(run_name=active_run_name, nested=is_nested):
+            with mlflow.start_run(run_name=active_run_name, nested=is_nested) as run:
                 # 1. First-class Dataset Tracking via mlflow.data
                 source_str = str(self.current_data_path) if self.current_data_path else "in-memory"
                 try:
@@ -416,6 +416,8 @@ class ModelTrainer:
 
                 # Log model artifact to MLflow
                 mlflow.xgboost.log_model(self.model, name="model")
+                results["run_id"] = run.info.run_id
+                results["run_name"] = active_run_name
                 print(f"[INFO] Successfully logged to MLflow (URI: {self.tracking_uri}).")
         else:
             self.train(X_train, y_train)
