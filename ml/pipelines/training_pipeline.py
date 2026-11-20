@@ -89,6 +89,7 @@ class TrainingPipeline:
         self.split_year = split_year
         self.scoring_metric = scoring_metric
         self.experiment_name = experiment_name
+        self.artifact_location = os.getenv("MLFLOW_DEFAULT_ARTIFACT_ROOT", "s3://mlflow")
         raw_tracking_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
         if raw_tracking_uri.startswith("sqlite:///") and not raw_tracking_uri.startswith("sqlite:////"):
             rel_db_path = raw_tracking_uri[len("sqlite:///"):]
@@ -141,6 +142,17 @@ class TrainingPipeline:
         if MLFLOW_AVAILABLE:
             if self.tracking_uri:
                 mlflow.set_tracking_uri(self.tracking_uri)
+
+            try:
+                exp = mlflow.get_experiment_by_name(self.experiment_name)
+                if exp is None:
+                    mlflow.create_experiment(
+                        self.experiment_name,
+                        artifact_location=self.artifact_location,
+                    )
+            except Exception as exc:
+                print(f"[WARNING] Experiment setup notice: {exc}")
+
             mlflow.set_experiment(self.experiment_name)
             parent_run = mlflow.start_run(run_name=parent_run_name)
             mlflow.log_param("total_trials", total_trials)

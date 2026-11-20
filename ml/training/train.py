@@ -15,10 +15,12 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 import joblib
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import seaborn as sns
 from dotenv import find_dotenv, load_dotenv
-from sklearn.metrics import accuracy_score, classification_report
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
 from sklearn.preprocessing import LabelEncoder
 import xgboost as xgb
 
@@ -120,6 +122,7 @@ class ModelTrainer:
         self.experiment_name = experiment_name
         self.run_name = run_name
         self.model_name = model_name
+        self.artifact_location = os.getenv("MLFLOW_DEFAULT_ARTIFACT_ROOT", "s3://mlflow")
         raw_tracking_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
         if raw_tracking_uri.startswith("sqlite:///") and not raw_tracking_uri.startswith("sqlite:////"):
             rel_db_path = raw_tracking_uri[len("sqlite:///"):]
@@ -258,6 +261,54 @@ class ModelTrainer:
         }
         return self.evaluation_results
 
+    def generate_confusion_matrix_plot(
+        self,
+        y_test: np.ndarray,
+        preds: np.ndarray,
+        output_path: Union[str, Path] = "ml/models/confusion_matrix.png",
+    ) -> Path:
+        """
+        Generates and saves a high-resolution Confusion Matrix heatmap plot.
+
+        Parameters:
+            y_test (np.ndarray): Encoded true labels.
+            preds (np.ndarray): Encoded predicted labels.
+            output_path (str or Path): Target image filepath.
+
+        Returns:
+            Path: Path to the saved confusion matrix image.
+        """
+        out_path = Path(output_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        y_test_labels = self.label_encoder.inverse_transform(y_test)
+        preds_labels = self.label_encoder.inverse_transform(preds)
+        classes = self.label_encoder.classes_
+
+        cm = confusion_matrix(y_test_labels, preds_labels, labels=classes)
+
+        fig, ax = plt.subplots(figsize=(16, 14))
+        sns.heatmap(
+            cm,
+            annot=False,
+            cmap="Blues",
+            xticklabels=classes,
+            yticklabels=classes,
+            cbar=True,
+            ax=ax,
+        )
+        ax.set_title("Confusion Matrix - Meat Production Country Classification", fontsize=14, pad=12)
+        ax.set_xlabel("Predicted Country", fontsize=12)
+        ax.set_ylabel("True Country", fontsize=12)
+        plt.xticks(rotation=45)
+        plt.yticks(rotation=0)
+        plt.tight_layout()
+        plt.savefig(out_path, dpi=150)
+        plt.close(fig)
+
+        print(f"[INFO] Confusion matrix plot saved to: {out_path}")
+        return out_path
+
     def save_artifacts(
         self,
         output_dir: Union[str, Path] = "ml/models",
@@ -358,6 +409,18 @@ class ModelTrainer:
         if use_mlflow and MLFLOW_AVAILABLE:
             if self.tracking_uri:
                 mlflow.set_tracking_uri(self.tracking_uri)
+
+            # Ensure experiment exists with MinIO s3:// artifact location
+            try:
+                exp = mlflow.get_experiment_by_name(self.experiment_name)
+                if exp is None:
+                    mlflow.create_experiment(
+                        self.experiment_name,
+                        artifact_location=self.artifact_location,
+                    )
+            except Exception as exc:
+                print(f"[WARNING] Experiment setup notice: {exc}")
+
             mlflow.set_experiment(self.experiment_name)
 
             # Auto-detect whether to start as a nested run if a parent run is already active
@@ -414,14 +477,32 @@ class ModelTrainer:
                 mlflow.log_metric("macro_f1", results["macro_f1"])
                 mlflow.log_metric("weighted_f1", results["weighted_f1"])
 
-                # Log model artifact to MLflow
+                # Generate and log Confusion Matrix plot to MinIO / MLflow
+                preds = self.model.predict(X_test)
+                cm_path = self.generate_confusion_matrix_plot(
+                    y_test=y_test,
+                    preds=preds,
+                    output_path=Path(output_dir) / "confusion_matrix.png",
+                )
+                mlflow.log_artifact(str(cm_path), artifact_path="plots")
+
+                # Log model artifact to MinIO / MLflow
                 mlflow.xgboost.log_model(self.model, name="model")
                 results["run_id"] = run.info.run_id
                 results["run_name"] = active_run_name
-                print(f"[INFO] Successfully logged to MLflow (URI: {self.tracking_uri}).")
+                results["confusion_matrix_path"] = cm_path
+                print(f"[INFO] Successfully logged metrics and MinIO artifacts to MLflow (URI: {self.tracking_uri}).")
         else:
             self.train(X_train, y_train)
             results = self.evaluate(X_test, y_test)
+            preds = self.model.predict(X_test)
+            cm_path = self.generate_confusion_matrix_plot(
+                y_test=y_test,
+                preds=preds,
+                output_path=Path(output_dir) / "confusion_matrix.png",
+            )
+            results["confusion_matrix_path"] = cm_path
+
 
         if save_model:
             artifact_paths = self.save_artifacts(output_dir=output_dir, model_name=active_model_name)
