@@ -17,6 +17,8 @@ ml/models/
 ml/pipelines/ml/models/grid_search_summary.csv
 ml/pipelines/ml/models/best_trial_info.json
 
+# MinIO Storage
+.minio_data/
 
 todolist
 
