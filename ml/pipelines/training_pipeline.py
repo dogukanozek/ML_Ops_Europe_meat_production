@@ -290,6 +290,11 @@ class TrainingPipeline:
                     if Path(art_path).exists():
                         mlflow.log_artifact(str(art_path))
 
+                # Log best model's confusion matrix plot to parent run
+                cm_plot_path = self.output_dir / "confusion_matrix.png"
+                if cm_plot_path.exists():
+                    mlflow.log_artifact(str(cm_plot_path), artifact_path="plots")
+
                 print(f"[INFO] Logged best trial artifacts and summary to MLflow parent run.")
 
             self.best_trial = best_trial_info
