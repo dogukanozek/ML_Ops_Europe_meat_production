@@ -1,75 +1,4 @@
-"""
-test_api.py
------------
-Comprehensive integration test suite for the FastAPI model service.
-Validates:
-  1. Health and Model Info endpoints.
-  2. Single inference with valid features.
-  3. Validation stage enforcement:
-     - Negative numerical values rejected (422).
-     - Out-of-range month rejected (422).
-     - Missing mandatory fields rejected (422).
-     - Extra unmapped fields strictly forbidden (422).
-     - Incorrect data types rejected (422).
-  4. Batch inference endpoint with valid and invalid payloads.
-"""
-
-import pytest
-from fastapi.testclient import TestClient
-from app.api.main import app
-
-
-@pytest.fixture(scope="session")
-def client():
-    """Provides a TestClient within the FastAPI lifespan context."""
-    with TestClient(app) as test_client:
-        yield test_client
-
-
-@pytest.fixture
-def valid_payload():
-    """Returns a valid monthly meat production sample."""
-    return {
-        "pig_meat_thousand_tonnes": 412.5,
-        "bovine_meat_thousand_tonnes": 95.3,
-        "poultry_meat_thousand_tonnes": 132.8,
-        "sheep_meat_thousand_tonnes": 2.7,
-        "pigs_slaughtered_thousand_heads": 4410.0,
-        "cattle_slaughtered_thousand_heads": 285.0,
-        "poultry_slaughtered_thousand_heads": 68000.0,
-        "month": 10,
-    }
-
-
-def test_root_endpoint(client):
-    """Test root diagnostic endpoint."""
-    response = client.get("/")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["status"] == "online"
-    assert "documentation" in data
-
-
-def test_health_check(client):
-    """Test health check confirms model is loaded with correct class count."""
-    response = client.get("/health")
-    assert response.status_code == 200
-    data = response.json()
-    assert data["status"] == "ok"
-    assert data["model_loaded"] is True
-    assert data["num_classes"] == 37
-    assert "xgboost" in data["model_name"]
-
-
-def test_model_info(client):
-    """Test model metadata endpoint."""
-    response = client.get("/model-info")
-    assert response.status_code == 200
-    data = response.json()
-    assert len(data["feature_names"]) == 16
-    assert len(data["classes"]) == 37
-    assert "DE" in data["classes"]
-    assert "ES" in data["classes"]
+"""API tests for /predict and /predict/batch endpoints and 422 error formatting."""
 
 
 def test_predict_success(client, valid_payload):
@@ -84,7 +13,6 @@ def test_predict_success(client, valid_payload):
     assert len(data["top_predictions"]) == 3
     assert data["predicted_country"] in data["top_predictions"]
 
-    # Verify all 16 features were computed
     features_used = data["features_used"]
     assert len(features_used) == 16
     assert "total_meat" in features_used
@@ -107,14 +35,12 @@ def test_predict_negative_tonnage_rejected(client, valid_payload):
 
 def test_predict_invalid_month_rejected(client, valid_payload):
     """Test validation rejection when month is outside 1..12."""
-    # Month > 12
     invalid_upper = valid_payload.copy()
     invalid_upper["month"] = 13
     resp_upper = client.post("/predict", json=invalid_upper)
     assert resp_upper.status_code == 422
     assert resp_upper.json()["status"] == "error"
 
-    # Month < 1
     invalid_lower = valid_payload.copy()
     invalid_lower["month"] = 0
     resp_lower = client.post("/predict", json=invalid_lower)
