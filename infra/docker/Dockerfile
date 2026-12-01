@@ -40,6 +40,7 @@ RUN pip install --no-cache-dir \
 
 COPY app ./app
 COPY ml/features ./ml/features
+COPY ml/models ./ml/models
 
 EXPOSE 8000
 
