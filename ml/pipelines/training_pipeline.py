@@ -83,7 +83,7 @@ class TrainingPipeline:
             output_dir (str or Path): Directory where the best model artifact will be saved. Defaults to 'ml/models'.
             save_best_model (bool): Whether to persist the best model to disk. Defaults to True.
         """
-        load_dotenv(find_dotenv(), override=True)
+        load_dotenv(find_dotenv(), override=False)
 
         self.param_grid = param_grid if param_grid is not None else self.DEFAULT_PARAM_GRID.copy()
         self.split_year = split_year

@@ -96,7 +96,7 @@ class ModelTrainer:
             tracking_uri (str, optional): MLflow tracking URI. If None, loaded from MLFLOW_TRACKING_URI env variable.
             **extra_model_params: Additional keyword arguments forwarded to xgb.XGBClassifier.
         """
-        load_dotenv(find_dotenv(), override=True)
+        load_dotenv(find_dotenv(), override=False)
 
         # Store model hyperparameters
         self.model_params: Dict[str, Any] = {

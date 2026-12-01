@@ -172,7 +172,7 @@ class MeatProductionPreprocessor:
         If paths are not provided, RAW_DATA_PATH and PROCESSED_DATA_PATH
         are read from the environment variables (.env).
         """
-        load_dotenv(find_dotenv(), override=True)
+        load_dotenv(find_dotenv(), override=False)
 
         input_path = raw_path or os.getenv("RAW_DATA_PATH")
         output_path = processed_path or os.getenv("PROCESSED_DATA_PATH")
