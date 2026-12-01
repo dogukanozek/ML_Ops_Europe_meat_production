@@ -93,7 +93,7 @@ services:
       - mlflow_data:/mlflow
 
   # ---------------------------------------------------------------------------
-  # 4. FastAPI Model Serving API (code in image, models mounted at runtime)
+  # 4. FastAPI Model Serving API (trained model baked into image)
   # ---------------------------------------------------------------------------
   api:
     build:
@@ -107,8 +107,6 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: 8000
-    volumes:
-      - ./ml/models:/app/ml/models:ro
 
   # ---------------------------------------------------------------------------
   # 5. Training Pipeline (on-demand: docker compose --profile training run --rm trainer)
