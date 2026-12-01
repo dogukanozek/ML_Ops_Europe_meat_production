@@ -1,0 +1,142 @@
+services:
+  # ---------------------------------------------------------------------------
+  # 1. MinIO (S3-compatible Object Storage for MLflow Artifacts)
+  # ---------------------------------------------------------------------------
+  minio:
+    image: minio/minio:latest
+    container_name: emp-minio
+    user: "0:0"
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+
+  # ---------------------------------------------------------------------------
+  # 2. MinIO Bucket Initializer (one-shot: waits for MinIO & ensures 'mlflow')
+  # ---------------------------------------------------------------------------
+  minio-init:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile
+      target: mlflow
+    container_name: emp-minio-init
+    depends_on:
+      - minio
+    restart: "no"
+    environment:
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      MINIO_BUCKET: mlflow
+    entrypoint:
+      - python
+      - -c
+      - |
+        import os, time, urllib.request, boto3
+        from botocore.exceptions import ClientError
+
+        endpoint = os.environ["MLFLOW_S3_ENDPOINT_URL"]
+        bucket = os.environ["MINIO_BUCKET"]
+
+        for attempt in range(30):
+            try:
+                with urllib.request.urlopen(f"{endpoint}/minio/health/live", timeout=2) as r:
+                    if r.status == 200:
+                        break
+            except Exception:
+                time.sleep(1)
+        else:
+            raise RuntimeError("MinIO did not become ready within 30s")
+
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=endpoint,
+            aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+            aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
+            region_name=os.environ["AWS_DEFAULT_REGION"],
+        )
+        try:
+            s3.head_bucket(Bucket=bucket)
+            print(f"[minio-init] Bucket '{bucket}' already exists.")
+        except ClientError:
+            s3.create_bucket(Bucket=bucket)
+            print(f"[minio-init] Created bucket '{bucket}'.")
+
+  # ---------------------------------------------------------------------------
+  # 3. MLflow Tracking Server & UI
+  # ---------------------------------------------------------------------------
+  mlflow:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile
+      target: mlflow
+    container_name: emp-mlflow
+    restart: unless-stopped
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    ports:
+      - "7006:7006"
+    environment:
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+    volumes:
+      - mlflow_data:/mlflow
+
+  # ---------------------------------------------------------------------------
+  # 4. FastAPI Model Serving API (trained model baked into image)
+  # ---------------------------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile
+      target: api
+    container_name: emp-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8000
+
+  # ---------------------------------------------------------------------------
+  # 5. Training Pipeline (on-demand: docker compose --profile training run --rm trainer)
+  # ---------------------------------------------------------------------------
+  trainer:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile
+      target: trainer
+    container_name: emp-trainer
+    profiles: ["training"]
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      PROJECT_ROOT: /app
+      RAW_DATA_PATH: /app/ml/data/raw/european_meat_production_quickstart.csv
+      PROCESSED_DATA_PATH: /app/ml/data/processed/processed_meat_production.csv
+      MLFLOW_TRACKING_URI: http://mlflow:7006
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      MLFLOW_DEFAULT_ARTIFACT_ROOT: s3://mlflow
+    volumes:
+      - ./ml/models:/app/ml/models
+      - ./ml/data:/app/ml/data
+
+volumes:
+  minio_data:
+  mlflow_data:

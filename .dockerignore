@@ -1,0 +1,29 @@
+# Git & VCS
+.git/
+.gitignore
+.dvc/
+.dvcignore
+
+# Python environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+
+# Local env & runtime artifacts (Docker injects its own env vars)
+.env
+*.log
+*.tmp
+mlruns/
+mlflow.db
+.minio_data/
+
+# Notebooks & docs not needed in container
+notebooks/
+tests/
+todolist
+run
+docker-compose.yml
+infra/
