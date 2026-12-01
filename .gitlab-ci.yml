@@ -44,9 +44,10 @@ build:
     - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
   script:
     - mkdir -p ml/models
-    - curl -fsSL --header "JOB-TOKEN: $CI_JOB_TOKEN" "$MODEL_PKG_URL/best_xgboost_country_model.joblib" -o ml/models/best_xgboost_country_model.joblib
-    - curl -fsSL --header "JOB-TOKEN: $CI_JOB_TOKEN" "$MODEL_PKG_URL/label_encoder.joblib" -o ml/models/label_encoder.joblib
-    - curl -fsSL --header "JOB-TOKEN: $CI_JOB_TOKEN" "$MODEL_PKG_URL/best_trial_info.json" -o ml/models/best_trial_info.json
+    - |
+      for f in best_xgboost_country_model.joblib label_encoder.joblib best_trial_info.json; do
+        curl -fsSL --header "JOB-TOKEN: $CI_JOB_TOKEN" "$MODEL_PKG_URL/$f" -o "ml/models/$f"
+      done
     - docker build -f infra/docker/Dockerfile --target api -t "$API_IMAGE" -t "$API_LATEST" .
     - docker push "$API_IMAGE"
     - docker push "$API_LATEST"
