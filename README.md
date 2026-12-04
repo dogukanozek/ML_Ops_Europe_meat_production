@@ -287,3 +287,11 @@ Ham (`ml/data/raw/european_meat_production_quickstart.csv.dvc`) ve işlenmiş (`
 ```bash
 dvc pull
 ```
+
+---
+
+## Lisans
+
+Bu proje **MIT Lisansı** ile lisanslanmıştır. Ayrıntılar için [LICENSE](LICENSE) dosyasına bakabilirsiniz.
+
+*(Not: Lisans proje kaynak kodlarını kapsar; kullanılan veri seti kendi veri sağlayıcısının lisans koşullarına tabidir.)*
