@@ -29,6 +29,8 @@ FROM base AS api
 RUN pip install --no-cache-dir \
     fastapi>=0.100.0 \
     uvicorn>=0.23.0 \
+    prometheus-client>=0.20.0 \
+    prometheus-fastapi-instrumentator>=7.0.0 \
     pydantic>=2.0.0 \
     pydantic-settings>=2.0.0 \
     python-dotenv>=1.0.0 \
@@ -39,6 +41,7 @@ RUN pip install --no-cache-dir \
     joblib>=1.3.0
 
 COPY app ./app
+COPY monitoring ./monitoring
 COPY ml/features ./ml/features
 COPY ml/models ./ml/models
 

@@ -16,6 +16,7 @@ from app.api.routes import router as api_router
 from app.core.config import settings
 from app.models.schemas import ErrorResponse
 from app.utils.model_loader import model_service
+from monitoring import record_validation_error, set_model_loaded, setup_metrics
 
 
 @asynccontextmanager
@@ -25,13 +26,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     print(f"[STARTUP] Starting {settings.PROJECT_NAME} (v{settings.VERSION})...")
     try:
         model_service.load()
+        set_model_loaded(True)
         print("[STARTUP] ML models and encoders loaded successfully into memory.")
     except Exception as exc:
+        set_model_loaded(False)
         print(f"[STARTUP ERROR] Model loading failed: {exc}")
     print("=" * 60)
 
     yield
 
+    set_model_loaded(False)
     print("=" * 60)
     print(f"[SHUTDOWN] Stopping {settings.PROJECT_NAME}...")
     print("=" * 60)
@@ -60,6 +64,9 @@ def create_application() -> FastAPI:
     # Include Routes
     app.include_router(api_router)
 
+    # Monitoring (Prometheus /metrics)
+    setup_metrics(app, enabled=settings.ENABLE_METRICS)
+
     # Root diagnostic endpoint
     @app.get("/", tags=["Root"])
     async def root_overview() -> dict:
@@ -70,6 +77,7 @@ def create_application() -> FastAPI:
             "documentation": "/docs",
             "health_check": "/health",
             "prediction_endpoint": "/predict",
+            "metrics_endpoint": "/metrics",
         }
 
     # Exception Handler: Pydantic Validation Failures (422 Unprocessable Entity)
@@ -77,6 +85,7 @@ def create_application() -> FastAPI:
     async def validation_exception_handler(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        record_validation_error()
         errors = []
         for err in exc.errors():
             loc = " -> ".join([str(l) for l in err.get("loc", []) if l != "body"])

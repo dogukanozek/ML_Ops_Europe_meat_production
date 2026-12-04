@@ -18,6 +18,7 @@ from app.models.schemas import (
 )
 from app.utils.model_loader import ModelNotLoadedError, model_service
 from app.utils.preprocessor import PreprocessingError, preprocessor
+from monitoring import record_predictions, track_inference
 
 router = APIRouter(tags=["Country Prediction"])
 
@@ -78,11 +79,14 @@ def predict_single(payload: MeatProductionInput) -> PredictionResponse:
         )
 
     try:
-        # Preprocess single record into 16-feature DataFrame
-        feature_df = preprocessor.to_dataframe(payload)
+        with track_inference(endpoint="single"):
+            # Preprocess single record into 16-feature DataFrame
+            feature_df = preprocessor.to_dataframe(payload)
 
-        # Run model inference
-        predictions = model_service.predict_dataframe(feature_df, top_k=3)
+            # Run model inference
+            predictions = model_service.predict_dataframe(feature_df, top_k=3)
+
+        record_predictions(predictions, endpoint="single")
         return predictions[0]
 
     except PreprocessingError as pe:
@@ -121,8 +125,11 @@ def predict_batch(payload: BatchMeatProductionInput) -> BatchPredictionResponse:
         )
 
     try:
-        feature_df = preprocessor.to_dataframe(payload.items)
-        predictions = model_service.predict_dataframe(feature_df, top_k=3)
+        with track_inference(endpoint="batch"):
+            feature_df = preprocessor.to_dataframe(payload.items)
+            predictions = model_service.predict_dataframe(feature_df, top_k=3)
+
+        record_predictions(predictions, endpoint="batch")
         return BatchPredictionResponse(
             status="success",
             count=len(predictions),

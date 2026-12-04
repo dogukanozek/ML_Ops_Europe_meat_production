@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     # Preprocessor defaults
     EPSILON: float = 1e-6
 
+    # Monitoring / Observability
+    ENABLE_METRICS: bool = True
+
     @property
     def model_path(self) -> Path:
         """Returns the primary best model path if exists, otherwise fallback."""
