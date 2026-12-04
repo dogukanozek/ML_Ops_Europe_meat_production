@@ -9,6 +9,7 @@ monitoring (e.g., Evidently AI) in subsequent phases.
 """
 
 from monitoring.instrumentation import (
+    record_drift_metrics,
     record_predictions,
     record_validation_error,
     set_model_loaded,
@@ -20,6 +21,7 @@ __all__ = [
     "setup_metrics",
     "track_inference",
     "record_predictions",
+    "record_drift_metrics",
     "record_validation_error",
     "set_model_loaded",
 ]

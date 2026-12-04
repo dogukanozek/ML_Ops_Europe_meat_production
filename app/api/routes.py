@@ -5,8 +5,9 @@ FastAPI router defining prediction, health, and model metadata endpoints.
 """
 
 from typing import List
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 
+from app.core.config import settings
 from app.models.schemas import (
     BatchMeatProductionInput,
     BatchPredictionResponse,
@@ -19,6 +20,7 @@ from app.models.schemas import (
 from app.utils.model_loader import ModelNotLoadedError, model_service
 from app.utils.preprocessor import PreprocessingError, preprocessor
 from monitoring import record_predictions, track_inference
+from monitoring.evidently import prediction_store
 
 router = APIRouter(tags=["Country Prediction"])
 
@@ -66,7 +68,10 @@ async def model_info() -> ModelInfoResponse:
         "and predicts the European country of origin using the trained XGBoost model."
     ),
 )
-def predict_single(payload: MeatProductionInput) -> PredictionResponse:
+def predict_single(
+    payload: MeatProductionInput,
+    background_tasks: BackgroundTasks,
+) -> PredictionResponse:
     """
     Step 1 & 2: İstek (Request) -> Doğrulama (Pydantic validation: non-negative, extra=forbid).
     Step 3: İşleme & Model (Preprocessing feature engineering + XGBoost inference).
@@ -87,6 +92,8 @@ def predict_single(payload: MeatProductionInput) -> PredictionResponse:
             predictions = model_service.predict_dataframe(feature_df, top_k=3)
 
         record_predictions(predictions, endpoint="single")
+        if settings.ENABLE_DRIFT_LOGGING:
+            background_tasks.add_task(prediction_store.log_predictions, predictions, "single")
         return predictions[0]
 
     except PreprocessingError as pe:
@@ -114,7 +121,10 @@ def predict_single(payload: MeatProductionInput) -> PredictionResponse:
     summary="Predict country of origin (Batch)",
     description="Accepts multiple monthly records and returns country predictions for each record.",
 )
-def predict_batch(payload: BatchMeatProductionInput) -> BatchPredictionResponse:
+def predict_batch(
+    payload: BatchMeatProductionInput,
+    background_tasks: BackgroundTasks,
+) -> BatchPredictionResponse:
     """
     Performs batch inference on multiple meat production records.
     """
@@ -130,6 +140,8 @@ def predict_batch(payload: BatchMeatProductionInput) -> BatchPredictionResponse:
             predictions = model_service.predict_dataframe(feature_df, top_k=3)
 
         record_predictions(predictions, endpoint="batch")
+        if settings.ENABLE_DRIFT_LOGGING:
+            background_tasks.add_task(prediction_store.log_predictions, predictions, "batch")
         return BatchPredictionResponse(
             status="success",
             count=len(predictions),

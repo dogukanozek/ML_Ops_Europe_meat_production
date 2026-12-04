@@ -31,6 +31,9 @@ RUN pip install --no-cache-dir \
     uvicorn>=0.23.0 \
     prometheus-client>=0.20.0 \
     prometheus-fastapi-instrumentator>=7.0.0 \
+    evidently>=0.7.0 \
+    mlflow>=2.10.0 \
+    boto3>=1.28.0 \
     pydantic>=2.0.0 \
     pydantic-settings>=2.0.0 \
     python-dotenv>=1.0.0 \

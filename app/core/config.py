@@ -43,6 +43,15 @@ class Settings(BaseSettings):
 
     # Monitoring / Observability
     ENABLE_METRICS: bool = True
+    ENABLE_DRIFT_LOGGING: bool = True
+    REFERENCE_DATA_PATH: Path = (
+        BASE_DIR / "ml" / "data" / "processed" / "processed_meat_production.csv"
+    )
+    DRIFT_DB_PATH: Path = BASE_DIR / "monitoring" / "evidently" / "data" / "predictions.db"
+    DRIFT_REPORTS_DIR: Path = BASE_DIR / "monitoring" / "evidently" / "reports"
+    DRIFT_MIN_SAMPLES: int = 5
+    MLFLOW_TRACKING_URI: Optional[str] = None
+    DRIFT_MLFLOW_EXPERIMENT: str = "Drift_Monitoring"
 
     @property
     def model_path(self) -> Path:

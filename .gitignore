@@ -20,5 +20,9 @@ ml/pipelines/ml/models/best_trial_info.json
 # MinIO Storage
 .minio_data/
 
+# Evidently Runtime Outputs
+monitoring/evidently/data/
+monitoring/evidently/reports/
+
 todolist
 

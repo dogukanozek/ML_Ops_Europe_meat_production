@@ -17,6 +17,7 @@ from app.core.config import settings
 from app.models.schemas import ErrorResponse
 from app.utils.model_loader import model_service
 from monitoring import record_validation_error, set_model_loaded, setup_metrics
+from monitoring.evidently import drift_router
 
 
 @asynccontextmanager
@@ -63,6 +64,7 @@ def create_application() -> FastAPI:
 
     # Include Routes
     app.include_router(api_router)
+    app.include_router(drift_router)
 
     # Monitoring (Prometheus /metrics)
     setup_metrics(app, enabled=settings.ENABLE_METRICS)
@@ -78,6 +80,7 @@ def create_application() -> FastAPI:
             "health_check": "/health",
             "prediction_endpoint": "/predict",
             "metrics_endpoint": "/metrics",
+            "drift_monitoring": "/monitoring/drift/status",
         }
 
     # Exception Handler: Pydantic Validation Failures (422 Unprocessable Entity)

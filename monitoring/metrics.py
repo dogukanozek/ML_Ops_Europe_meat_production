@@ -52,3 +52,27 @@ MODEL_LOADED = Gauge(
     name="emp_model_loaded",
     documentation="Indicates whether the ML model artifact is currently loaded in memory (1 = loaded, 0 = not loaded).",
 )
+
+# ---------------------------------------------------------------------------
+# Evidently AI Data & Prediction Drift Metrics
+# ---------------------------------------------------------------------------
+
+DATA_DRIFT_DETECTED = Gauge(
+    name="emp_data_drift_detected",
+    documentation="Whether dataset-level drift was detected by Evidently AI (1 = drift, 0 = ok).",
+)
+
+DRIFTED_COLUMNS_COUNT = Gauge(
+    name="emp_drifted_columns_count",
+    documentation="Number of drifted columns reported by the latest Evidently AI run.",
+)
+
+DRIFTED_COLUMNS_SHARE = Gauge(
+    name="emp_drifted_columns_share",
+    documentation="Share (0.0 to 1.0) of drifted columns reported by the latest Evidently AI run.",
+)
+
+PREDICTION_DRIFT_SCORE = Gauge(
+    name="emp_prediction_drift_score",
+    documentation="Evidently AI drift p-value/score for the predicted_country distribution.",
+)

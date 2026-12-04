@@ -107,6 +107,15 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: 8000
+      MLFLOW_TRACKING_URI: http://mlflow:7006
+      MLFLOW_S3_ENDPOINT_URL: http://minio:9000
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-minioadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+    volumes:
+      - ./ml/data/processed:/app/ml/data/processed:ro
+      - drift_data:/app/monitoring/evidently/data
+      - drift_reports:/app/monitoring/evidently/reports
 
   # ---------------------------------------------------------------------------
   # 5. Training Pipeline (on-demand: docker compose --profile training run --rm trainer)
@@ -181,3 +190,5 @@ volumes:
   mlflow_data:
   prometheus_data:
   grafana_data:
+  drift_data:
+  drift_reports:

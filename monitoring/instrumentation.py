@@ -9,16 +9,20 @@ polluting API route handlers or core business logic.
 
 from contextlib import contextmanager
 import time
-from typing import Iterator, Sequence, Any
+from typing import Iterator, Optional, Sequence, Any
 
 from fastapi import FastAPI
 from prometheus_fastapi_instrumentator import Instrumentator
 
 from monitoring.metrics import (
     BATCH_SIZE,
+    DATA_DRIFT_DETECTED,
+    DRIFTED_COLUMNS_COUNT,
+    DRIFTED_COLUMNS_SHARE,
     INFERENCE_DURATION_SECONDS,
     MODEL_LOADED,
     PREDICTION_CONFIDENCE,
+    PREDICTION_DRIFT_SCORE,
     PREDICTIONS_TOTAL,
     VALIDATION_ERRORS_TOTAL,
 )
@@ -90,3 +94,17 @@ def record_validation_error() -> None:
 def set_model_loaded(is_loaded: bool) -> None:
     """Update the model readiness gauge (1.0 when loaded, 0.0 otherwise)."""
     MODEL_LOADED.set(1.0 if is_loaded else 0.0)
+
+
+def record_drift_metrics(
+    dataset_drift_detected: bool,
+    drifted_columns_count: int,
+    drifted_columns_share: float,
+    prediction_drift_score: Optional[float] = None,
+) -> None:
+    """Update Evidently AI drift gauges exposed on Prometheus /metrics."""
+    DATA_DRIFT_DETECTED.set(1.0 if dataset_drift_detected else 0.0)
+    DRIFTED_COLUMNS_COUNT.set(float(drifted_columns_count))
+    DRIFTED_COLUMNS_SHARE.set(float(drifted_columns_share))
+    if prediction_drift_score is not None:
+        PREDICTION_DRIFT_SCORE.set(float(prediction_drift_score))
